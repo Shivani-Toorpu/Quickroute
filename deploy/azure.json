@@ -1,0 +1,80 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "neonDatabaseUrl": {
+      "type": "secureString",
+      "minLength": 30,
+      "metadata": {
+        "description": "Paste the direct PostgreSQL connection URL from Neon Connect (pooling off). Use a new database for QuickRoute."
+      }
+    }
+  },
+  "variables": {
+    "environmentName": "quickroute-env",
+    "appName": "quickroute",
+    "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2025-01-01",
+      "name": "[variables('environmentName')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "appLogsConfiguration": { "destination": "none" },
+        "workloadProfiles": [
+          { "name": "Consumption", "workloadProfileType": "Consumption" }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2025-01-01",
+      "name": "[variables('appName')]",
+      "location": "[resourceGroup().location]",
+      "dependsOn": ["[variables('environmentId')]"],
+      "properties": {
+        "environmentId": "[variables('environmentId')]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": [
+            { "name": "neon-db", "value": "[parameters('neonDatabaseUrl')]" }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "web",
+              "image": "ghcr.io/shivani-toorpu/quickroute:main",
+              "resources": { "cpu": 0.25, "memory": "0.5Gi" },
+              "env": [
+                { "name": "ASPNETCORE_ENVIRONMENT", "value": "Production" },
+                { "name": "NEON_DATABASE_URL", "secretRef": "neon-db" },
+                { "name": "QuickRoute__AzureIngress", "value": "true" },
+                {
+                  "name": "QuickRoute__BaseUrl",
+                  "value": "[format('https://{0}.{1}', variables('appName'), reference(variables('environmentId'), '2025-01-01').defaultDomain)]"
+                }
+              ]
+            }
+          ],
+          "scale": { "minReplicas": 0, "maxReplicas": 1 }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "quickRouteUrl": {
+      "type": "string",
+      "value": "[format('https://{0}', reference(resourceId('Microsoft.App/containerApps', variables('appName')), '2025-01-01').configuration.ingress.fqdn)]"
+    }
+  }
+}
