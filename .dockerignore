@@ -1,0 +1,9 @@
+**
+!QuickRoute.csproj
+!Program.cs
+!appsettings.json
+!Cache/**
+!Data/**
+!Services/**
+!Models/**
+!wwwroot/**

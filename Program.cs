@@ -1,96 +1,134 @@
+using System.Text.RegularExpressions;
+using System.Threading.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Npgsql;
 using QuickRoute.Cache;
 using QuickRoute.Data;
 using QuickRoute.Services;
-using Serilog;
-
-// --- Serilog Setup ---
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console(outputTemplate:
-        "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
-    .CreateLogger();
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Host.UseSerilog();
+var services = builder.Services;
+var config = builder.Configuration;
 
-// --- Database ---
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+// Container hosts may assign a port at runtime. Keep explicit ASP.NET URLs authoritative.
+if (config["urls"] is null && int.TryParse(config["PORT"], out var port) && port is > 0 and <= 65535)
+    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
-// --- LRU Cache (Singleton — lives for entire app lifetime) ---
-builder.Services.AddSingleton<LruCache<string, string>>(_ => new LruCache<string, string>(1000));
+if (config["QuickRoute:BaseUrl"] is { } originSetting &&
+    (!Uri.TryCreate(originSetting, UriKind.Absolute, out var publicUrl) ||
+     publicUrl.Scheme is not ("http" or "https") || publicUrl.UserInfo.Length > 0 ||
+     publicUrl.PathAndQuery != "/" || publicUrl.Fragment.Length > 0))
+    throw new InvalidOperationException("QuickRoute:BaseUrl must be an HTTP or HTTPS origin without a path.");
 
-// --- Url Service (Scoped — one per request) ---
-builder.Services.AddScoped<UrlService>();
+if (builder.Environment.IsDevelopment())
+{
+    services.AddEndpointsApiExplorer();
+    services.AddSwaggerGen();
+}
+services.AddProblemDetails();
+services.AddDbContext<AppDbContext>((provider, options) =>
+{
+    var connection = provider.GetRequiredService<IConfiguration>().GetConnectionString("DefaultConnection")
+        ?? throw new InvalidOperationException("Set ConnectionStrings:DefaultConnection. See readme.md for setup.");
+    options.UseNpgsql(connection);
+});
+
+services.AddKeyedSingleton<IMemoryCache>("links", (_, _) =>
+    new MemoryCache(new MemoryCacheOptions
+    {
+        SizeLimit = config.GetValue("Cache:MaxEntries", 1000), TrackStatistics = true
+    }));
+services.AddSingleton<UrlCache>();
+services.AddScoped<UrlService>();
+services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    foreach (var (name, limit) in new[] { ("Create", 10), ("Stats", 60), ("Redirect", 600) })
+    {
+        options.AddPolicy(name, context =>
+        {
+            var address = context.Connection.RemoteIpAddress?.ToString() ?? "local";
+            var permits = config.GetValue($"RateLimits:{name}", limit);
+            return permits == 0 ? RateLimitPartition.GetNoLimiter(address)
+                : RateLimitPartition.GetFixedWindowLimiter(address, _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = permits, Window = TimeSpan.FromMinutes(1)
+                });
+        });
+    }
+});
 
 var app = builder.Build();
-
-// --- Auto create table if it doesn't exist ---
-using (var scope = app.Services.CreateScope())
+app.UseExceptionHandler();
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
+    await db.Database.MigrateAsync();
 }
 
-// --- Static Files ---
-app.UseStaticFiles();
+app.UseFileServer();
+app.UseRouting();
+app.UseRateLimiter();
+app.MapGet("/health", async (AppDbContext db) => await db.Database.CanConnectAsync()
+    ? Results.Ok() : Results.StatusCode(503));
 
-// --- Endpoints ---
+app.MapPost("/api/shorten", (UrlRequest request, UrlService svc, HttpRequest http) =>
+    Create(request, svc, http, false)).RequireRateLimiting("Create");
+app.MapPost("/shorten", (UrlRequest request, UrlService svc, HttpRequest http) =>
+    Create(request, svc, http, true)).RequireRateLimiting("Create").ExcludeFromDescription();
+app.MapGet("/api/cache/stats", (UrlCache cache) => cache.Stats()).RequireRateLimiting("Stats");
+app.MapGet("/stats", (UrlCache cache) => cache.Stats()).RequireRateLimiting("Stats").ExcludeFromDescription();
+app.MapGet("/api/links/{code}/stats", (string code, bool? alias, UrlService svc) =>
+    svc.AnalyticsAsync(code, alias == true)).RequireRateLimiting("Stats");
 
-app.MapGet("/", async (HttpContext ctx) =>
-{
-    ctx.Response.ContentType = "text/html";
-    await ctx.Response.SendFileAsync(
-        Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "index.html"));
-});
-
-app.MapGet("/style.css", async (HttpContext ctx) =>
-{
-    ctx.Response.ContentType = "text/css";
-    await ctx.Response.SendFileAsync(
-        Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "style.css"));
-});
-
-app.MapGet("/app.js", async (HttpContext ctx) =>
-{
-    ctx.Response.ContentType = "application/javascript";
-    await ctx.Response.SendFileAsync(
-        Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "app.js"));
-});
-
-app.MapPost("/shorten", async (UrlRequest request, UrlService svc) =>
-{
-    if (string.IsNullOrWhiteSpace(request.Url))
-        return Results.BadRequest("URL is required");
-
-    var shortCode = await svc.ShortenAsync(request.Url);
-    return Results.Ok(new { shortCode, shortUrl = $"http://localhost:5111/{shortCode}" });
-});
-
-app.MapGet("/stats", (UrlService svc) =>
-{
-    var (hits, misses, hitRate) = svc.GetCacheStats();
-    return Results.Ok(new
-    {
-        cacheHits = hits,
-        cacheMisses = misses,
-        hitRatePercent = Math.Round(hitRate, 2)
-    });
-});
-
-app.MapGet("/{code}", async (string code, UrlService svc) =>
-{
-    if (code.Contains('.'))
-        return Results.NotFound();
-
-    var (url, cacheHit, elapsedMs) = await svc.ResolveAsync(code);
-
-    if (url is null)
-        return Results.NotFound("Short code not found");
-
-    return Results.Redirect(url);
-});
-
+app.MapGet("/r/{code}", (string code, HttpResponse response, UrlService svc) =>
+    Redirect(code, false, response, svc)).RequireRateLimiting("Redirect").Produces(302).Produces(404).Produces(410);
+app.MapGet("/{alias}", (string alias, HttpResponse response, UrlService svc) =>
+    Redirect(alias, true, response, svc)).RequireRateLimiting("Redirect").Produces(302).Produces(404).Produces(410);
 app.Run();
 
-record UrlRequest(string Url);
+Task<IResult> Redirect(string key, bool alias, HttpResponse response, UrlService svc)
+{
+    response.Headers.CacheControl = "no-store";
+    if (key.Length > 30 || key.Contains('.')) return Task.FromResult(Results.NotFound());
+    return svc.RedirectAsync(key, alias, app.Environment.IsEnvironment("Benchmark") ? response.Headers : null);
+}
+
+async Task<IResult> Create(UrlRequest request, UrlService svc, HttpRequest http, bool legacy)
+{
+    var origin = config["QuickRoute:BaseUrl"]?.TrimEnd('/') ?? $"{http.Scheme}://{http.Host}{http.PathBase}";
+    if (request.Url is not { Length: > 0 and <= 4096 } || request.Url.Any(char.IsControl)
+        || !Uri.TryCreate(request.Url, UriKind.Absolute, out var url)
+        || url.Scheme is not ("http" or "https") || url.Host.Length == 0 || url.UserInfo.Length > 0
+        || url.Authority.Equals(new Uri(origin).Authority, StringComparison.OrdinalIgnoreCase))
+        return Results.Problem("Use an external HTTP or HTTPS address of up to 4,096 characters.", statusCode: 400);
+
+    var alias = request.CustomAlias?.Trim().ToLowerInvariant();
+    if (string.IsNullOrEmpty(alias)) alias = null;
+    if (alias != null && (!Regex.IsMatch(alias, "^[a-z0-9-]{3,30}$")
+        || alias is "api" or "stats" or "health" or "swagger" or "shorten" or "analytics"))
+        return Results.Problem("Choose an available path with 3–30 letters, numbers or hyphens.", statusCode: 400);
+    if (request.ExpiresInHours is < 1 or > 720)
+        return Results.Problem("Choose between 1 and 720 hours.", statusCode: 400);
+    try
+    {
+        var link = await svc.CreateAsync(url.AbsoluteUri, alias, request.ExpiresInHours);
+        var shortUrl = $"{origin}/{alias ?? "r/" + link.ShortCode}";
+        var data = new { link.ShortCode, shortUrl, customAlias = alias, link.CreatedAt, link.ExpiresAt, link.HitCount };
+        return legacy ? Results.Ok(data) : Results.Created(shortUrl, data);
+    }
+    catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+        { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_ShortUrls_Alias" })
+    {
+        return Results.Problem("This alias is already taken.", statusCode: 409);
+    }
+}
+
+record UrlRequest(string Url, string? CustomAlias = null, int? ExpiresInHours = null);
+public partial class Program { }

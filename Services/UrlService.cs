@@ -1,115 +1,84 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using QuickRoute.Cache;
 using QuickRoute.Data;
 using QuickRoute.Models;
-using System.Diagnostics;
 
 namespace QuickRoute.Services;
 
-public class UrlService
+public class UrlService(AppDbContext db, UrlCache cache, ILogger<UrlService> logger)
 {
-    private readonly AppDbContext _db;
-    private readonly LruCache<string, string> _cache;
-    private readonly ILogger<UrlService> _logger;
-
-    private const string Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    public UrlService(AppDbContext db, LruCache<string, string> cache, ILogger<UrlService> logger)
+    public async Task<ShortUrl> CreateAsync(string url, string? alias, int? hours)
     {
-        _db = db;
-        _cache = cache;
-        _logger = logger;
+        var id = await db.Database.SqlQueryRaw<long>(
+            """SELECT nextval(pg_get_serial_sequence('"ShortUrls"', 'Id')) AS "Value" """)
+            .SingleAsync();
+        var link = new ShortUrl
+        {
+            Id = id, ShortCode = Base62.Encode(id), OriginalUrl = url, Alias = alias,
+            ExpiresAt = hours.HasValue ? DateTime.UtcNow.AddHours(hours.Value) : null
+        };
+        db.ShortUrls.Add(link);
+        await db.SaveChangesAsync();
+        logger.LogInformation("Created link {Code}", link.ShortCode);
+        return link;
     }
 
-    // --- Base62 Encoding ---
-    private static string Encode(long id)
+    private IQueryable<ShortUrl> Find(string key, bool alias) =>
+        db.ShortUrls.Where(link => alias ? link.Alias == key : link.ShortCode == key);
+
+    public async Task<IResult> RedirectAsync(string key, bool alias, IHeaderDictionary? timing = null)
     {
-        var sb = new System.Text.StringBuilder();
-        while (id > 0)
+        var start = timing is null ? 0 : Stopwatch.GetTimestamp();
+        var link = await cache.ResolveAsync(alias ? "/" + key : "/r/" + key, () =>
+            Find(key, alias).Select(x => new Destination(x.Id, x.OriginalUrl, x.ExpiresAt)).SingleOrDefaultAsync());
+        if (link is null) return Results.NotFound();
+        if (link.ExpiresAt <= DateTime.UtcNow) return Results.StatusCode(410);
+
+        // One statement updates both counters or neither. statement_timestamp() is
+        // stable across the statement, even for a request spanning UTC midnight.
+        var writeStart = timing is null ? 0 : Stopwatch.GetTimestamp();
+        var changes = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH visited AS (
+                UPDATE "ShortUrls"
+                SET "HitCount" = "HitCount" + 1,
+                    "LastAccessedAt" = GREATEST("LastAccessedAt", statement_timestamp())
+                WHERE "Id" = {link.Id} AND ("ExpiresAt" IS NULL OR "ExpiresAt" > statement_timestamp())
+                RETURNING "Id"
+            )
+            INSERT INTO "DailyClicks" ("LinkId", "Day", "Clicks")
+            SELECT "Id", (statement_timestamp() AT TIME ZONE 'UTC')::date, 1 FROM visited
+            ON CONFLICT ("LinkId", "Day") DO UPDATE SET "Clicks" = "DailyClicks"."Clicks" + 1
+            """);
+        if (changes == 0) return Results.StatusCode(410);
+        if (timing is not null)
         {
-            sb.Insert(0, Alphabet[(int)(id % 62)]);
-            id /= 62;
+            var write = Stopwatch.GetElapsedTime(writeStart).TotalMilliseconds;
+            var lookup = Stopwatch.GetElapsedTime(start, writeStart).TotalMilliseconds;
+            timing["Server-Timing"] = FormattableString.Invariant($"lookup;dur={lookup:F3}, analytics;dur={write:F3}");
         }
-        return sb.ToString();
+        cache.RecordRedirect();
+        return Results.Redirect(link.Url);
     }
 
-    // --- Shorten a URL ---
-    public async Task<string> ShortenAsync(string originalUrl)
+    public async Task<IResult> AnalyticsAsync(string key, bool alias)
     {
-        // Check if this URL was already shortened
-        var existing = await _db.ShortUrls
-            .FirstOrDefaultAsync(u => u.OriginalUrl == originalUrl);
-
-        if (existing != null)
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var start = today.AddDays(-6);
+        var result = await Find(key, alias).Select(x => new
         {
-            _logger.LogInformation("URL already exists: {ShortCode}", existing.ShortCode);
-            return existing.ShortCode;
-        }
+            x.ShortCode, x.Alias, x.CreatedAt, x.ExpiresAt, x.LastAccessedAt, x.HitCount,
+            Days = db.DailyClicks.Where(d => d.LinkId == x.Id && d.Day >= start && d.Day <= today).ToList()
+        }).SingleOrDefaultAsync();
+        if (result is null) return Results.NotFound();
 
-        // Save first to get the auto-incremented Id
-        var entry = new ShortUrl { OriginalUrl = originalUrl };
-        _db.ShortUrls.Add(entry);
-        await _db.SaveChangesAsync();
-
-        // Now encode the Id to generate ShortCode
-        entry.ShortCode = Encode(entry.Id);
-        await _db.SaveChangesAsync();
-
-        _logger.LogInformation("Created short code {ShortCode} for {OriginalUrl}",
-            entry.ShortCode, originalUrl);
-
-        return entry.ShortCode;
-    }
-
-    // --- Resolve a short code to original URL ---
-    public async Task<(string? Url, bool CacheHit, long ElapsedMs)> ResolveAsync(string shortCode)
-    {
-        var sw = Stopwatch.StartNew();
-
-        // 1. Check cache first
-        if (_cache.TryGet(shortCode, out var cachedUrl))
+        var counts = result.Days.ToDictionary(d => d.Day, d => d.Clicks);
+        return Results.Ok(new
         {
-            sw.Stop();
-            _logger.LogInformation(
-                "Cache HIT | Code: {ShortCode} | ElapsedMs: {ElapsedMs} | HitRate: {HitRate:F1}%",
-                shortCode, sw.ElapsedMilliseconds, _cache.HitRate);
-            return (cachedUrl, true, sw.ElapsedMilliseconds);
-        }
-
-        // 2. Cache miss — go to DB
-        var entry = await _db.ShortUrls
-            .FirstOrDefaultAsync(u => u.ShortCode == shortCode);
-
-        sw.Stop();
-
-        if (entry is null)
-        {
-            _logger.LogWarning("Code not found: {ShortCode}", shortCode);
-            return (null, false, sw.ElapsedMilliseconds);
-        }
-
-        // 3. Store in cache for next time
-        _cache.Put(shortCode, entry.OriginalUrl);
-
-        // 4. Increment hit count — fire and forget, don't block the response
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                entry.HitCount++;
-                await _db.SaveChangesAsync();
-            }
-            catch { /* don't crash the request if analytics fail */ }
+            result.ShortCode, result.Alias, result.CreatedAt, result.ExpiresAt,
+            result.LastAccessedAt, result.HitCount, expired = result.ExpiresAt <= DateTime.UtcNow,
+            daily = Enumerable.Range(0, 7).Select(i => start.AddDays(i))
+                .Select(day => new { day, clicks = counts.GetValueOrDefault(day) })
         });
-
-        _logger.LogInformation(
-            "Cache MISS | Code: {ShortCode} | ElapsedMs: {ElapsedMs} | HitRate: {HitRate:F1}%",
-            shortCode, sw.ElapsedMilliseconds, _cache.HitRate);
-
-        return (entry.OriginalUrl, false, sw.ElapsedMilliseconds);
     }
-
-    // --- Get cache stats ---
-    public (int Hits, int Misses, double HitRate) GetCacheStats()
-        => (_cache.Hits, _cache.Misses, _cache.HitRate);
 }

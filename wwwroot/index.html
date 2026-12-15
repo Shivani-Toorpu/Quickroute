@@ -1,111 +1,86 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>QuickRoute — The Gentleman's URL Shortener</title>
-    <link rel="stylesheet" href="style.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Kings&display=swap" rel="stylesheet">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuickRoute · Shorten</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
 </head>
 <body>
-
-<div class="noise-overlay"></div>
-
-<div class="page-wrapper">
-
-    <!-- MASTHEAD -->
-    <header class="masthead">
-        <hr class="masthead-rule-top">
-        <h1 class="site-title">QuickRoute</h1>
-        <p class="site-tagline">Where Long Roads Find Their Short Cut</p>
-        <hr class="masthead-rule-bottom">
-    </header>
-
-    <div class="edition-bar">
-        <span id="current-date"></span>
-        <span>✦ THE PREMIER URL SHORTENING DISPATCH ✦</span>
-        <span>VOL. I &nbsp; NO. 1</span>
+<header>
+  <div class="bar">
+    <a class="brand" href="#shorten" aria-label="QuickRoute home">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7"/>
+        <path d="M7 23V12a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4v3a4 4 0 0 1-4 4h-6m5-5-5 5 5 5" fill="none" stroke="white" stroke-width="2.8"/>
+      </svg>QuickRoute
+    </a>
+    <nav aria-label="Main"><a href="#shorten" id="homeNav">Shorten</a><a href="#links" id="analyticsNav">Analytics</a></nav>
+  </div>
+</header>
+<main>
+  <section id="shorten">
+    <h1>Shorten a link</h1>
+    <p>Paste a web address to create a shareable link.</p>
+    <form id="create">
+      <label for="url">Long URL</label>
+      <input id="url" type="url" placeholder="https://example.com/your-long-link" required maxlength="4096" autocomplete="url">
+      <div class="fields">
+        <div>
+          <label for="alias">Custom alias <span>(optional)</span></label>
+          <input id="alias" placeholder="my-project" minlength="3" maxlength="30" pattern="[A-Za-z0-9\-]{3,30}" aria-describedby="hint" autocapitalize="none" spellcheck="false">
+          <small id="hint">3–30 letters, numbers or hyphens</small>
+        </div>
+        <div>
+          <label for="expires">Expires in</label>
+          <select id="expires"><option value="">Never</option><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select>
+        </div>
+      </div>
+      <button class="primary" type="submit">Shorten URL <span aria-hidden="true">→</span></button>
+    </form>
+    <p role="alert" id="issue"></p>
+    <section id="result" class="panel" aria-live="polite" hidden>
+      <h2>Your short link</h2>
+      <div class="row"><a id="short" target="_blank" rel="noopener"></a><button id="copy">Copy</button></div>
+      <div class="row"><small id="expiry"></small><a id="details">View analytics →</a></div>
+    </section>
+  </section>
+  <section id="analytics" hidden>
+    <h1>Analytics</h1>
+    <nav class="tabs" aria-label="Analytics views">
+      <a href="#links" id="linkNav">Link analytics</a><a href="#system" id="systemNav">System performance</a>
+    </nav>
+    <div id="links">
+      <form id="find">
+        <label for="lookup">QuickRoute link or path</label>
+        <div class="row"><input id="lookup" placeholder="/r/2bI or /my-project" required><button class="primary">View</button></div>
+      </form>
+      <p id="empty">Enter a short link above to see its public click counts and activity.</p>
+      <section id="report" hidden>
+        <h2 id="path"></h2>
+        <dl id="linkMetrics"></dl>
+        <div class="panel">
+          <h2>Clicks over the last 7 days</h2>
+          <div id="chart"></div>
+          <small>Days start at midnight UTC. Counts include automated visits.</small>
+        </div>
+        <dl class="dates" id="dates"></dl>
+      </section>
     </div>
-
-    <!-- MAIN -->
-    <main class="main-content">
-
-        <!-- LEFT: SHORTEN FORM -->
-        <section class="shorten-section">
-            <h2 class="section-heading">Submit Your Address</h2>
-            <p class="section-deck">
-                Paste your unwieldy web address below. Our telegraph operators
-                shall compress it into something a gentleman may actually recite.
-            </p>
-
-            <div class="form-group">
-                <label class="form-label" for="url-input">Long URL</label>
-                <input
-                    type="url"
-                    id="url-input"
-                    class="form-input"
-                    placeholder="https://your-very-long-url-goes-here.com/..."
-                    autocomplete="off"
-                    spellcheck="false"
-                />
-            </div>
-
-            <button class="btn-shorten" id="shorten-btn">
-                — Dispatch —
-            </button>
-
-            <div class="error-box" id="error-box"></div>
-
-            <div class="result-box" id="result-box">
-                <p class="result-label">Your Short Route</p>
-                <p class="result-url">
-                    <a class="result-link" id="result-link" href="#" target="_blank"></a>
-                </p>
-                <p class="result-original" id="result-original"></p>
-                <button class="btn-copy" id="copy-btn">⊕ Copy to Clipboard</button>
-            </div>
-        </section>
-
-        <!-- DIVIDER -->
-        <div class="column-divider"></div>
-
-        <!-- RIGHT: STATS -->
-        <aside class="stats-section">
-            <h2 class="section-heading">The Ledger</h2>
-
-            <div class="stat-card">
-                <p class="stat-name">Cache Hits</p>
-                <p class="stat-value" id="stat-hits">—</p>
-                <p class="stat-unit">requests served from memory</p>
-            </div>
-
-            <div class="stat-card">
-                <p class="stat-name">Cache Misses</p>
-                <p class="stat-value" id="stat-misses">—</p>
-                <p class="stat-unit">dispatches to the database</p>
-            </div>
-
-            <div class="stat-card">
-                <p class="stat-name">Hit Rate</p>
-                <p class="stat-value" id="stat-hitrate">—</p>
-                <p class="stat-unit">percentage avoided from DB</p>
-            </div>
-
-            <button class="btn-refresh" id="refresh-btn">
-                ↻ Refresh The Ledger
-            </button>
-        </aside>
-
-    </main>
-
-    <footer class="footer-rule">
-        <p>QuickRoute &nbsp;·&nbsp; Engineered with C# &amp; ASP.NET Core &nbsp;·&nbsp; All Routes Reserved</p>
-    </footer>
-
-</div>
-
-<script src="app.js"></script>
+    <div id="system" hidden>
+      <div class="row"><h2 id="cacheTitle">Destination cache</h2><button id="refresh">Refresh</button></div>
+      <dl id="metrics"></dl>
+      <div class="panel">
+        <h2>Destination reads avoided</h2>
+        <div class="track"><div id="fill"></div></div>
+        <p id="saved"></p>
+      </div>
+      <small>Totals reset on restart. Each successful redirect still writes click statistics to PostgreSQL.</small>
+    </div>
+    <p role="status" id="status"></p>
+  </section>
+</main>
 </body>
 </html>

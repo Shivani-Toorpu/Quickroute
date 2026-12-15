@@ -1,0 +1,32 @@
+name: Build and test
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: quickroute_test
+          POSTGRES_PASSWORD: test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d quickroute_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      QUICKROUTE_TEST_DB: Host=localhost;Database=quickroute_test;Username=postgres;Password=test_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore QuickRoute.sln
+      - run: dotnet build QuickRoute.sln --configuration Release --no-restore
+      - run: dotnet test QuickRoute.sln --configuration Release --no-build --logger "console;verbosity=normal"

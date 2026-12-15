@@ -1,6 +1,12 @@
 @QuickRoute_HostAddress = http://localhost:5111
 
-GET {{QuickRoute_HostAddress}}/weatherforecast/
+POST {{QuickRoute_HostAddress}}/api/shorten
+Content-Type: application/json
+
+{"url":"https://example.org/demo","expiresInHours":24}
+
+###
+GET {{QuickRoute_HostAddress}}/api/cache/stats
 Accept: application/json
 
 ###

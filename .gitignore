@@ -483,5 +483,7 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
-appsettings.json
-appsettings.Development.json
+# Keep safe defaults under version control. Store local credentials outside the repo.
+appsettings.Local.json
+.env.*
+!.env.example
