@@ -10,8 +10,6 @@ To see the cache in action, shorten `https://example.com/`, open the short link 
 
 [Guided exercises](docs/learning.md) · [Benchmark results and methodology](benchmarks/results.md) · [Tests](tests/QuickRoute.Tests) · [Deployment](docs/deployment.md)
 
-![QuickRoute link creation form](docs/quickroute.png)
-
 In a local k6 run with 50 virtual users and 10,000 seeded links, caching avoided 89.81% of destination reads on a popular-link workload. Cycling evenly across all links produced zero hits. See the benchmark report for timings and limitations.
 
 ## Start with Docker Desktop

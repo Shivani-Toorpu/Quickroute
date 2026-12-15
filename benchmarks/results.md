@@ -51,8 +51,6 @@ k6 run -e UNIFORM=1 benchmarks/redirects.js
 k6 run -e VUS=100 -e DURATION=300s benchmarks/redirects.js
 ```
 
-The separate root loadtest.js is a smaller fixed-rate smoke test. It creates 500 records and needs both RateLimits__Create and RateLimits__Redirect set to zero on the isolated server. It was not used for the table above.
-
 ## Follow-up experiment — where did the time go?
 
 Four additional 30-second runs used the popular workload, 50 virtual users, caching enabled and a fresh application process for each run. In a dedicated PowerShell window set `$env:ASPNETCORE_ENVIRONMENT = 'Benchmark'` before starting the server with the same setup above. This adds a Server-Timing header for k6. Leave the environment unset for normal runs.

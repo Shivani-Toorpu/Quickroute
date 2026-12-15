@@ -10,8 +10,6 @@ using QuickRoute.Services;
 var builder = WebApplication.CreateBuilder(args);
 var services = builder.Services;
 var config = builder.Configuration;
-var azureIngress = config.GetValue<bool>("QuickRoute:AzureIngress");
-
 // Container hosts may assign a port at runtime. Keep explicit ASP.NET URLs authoritative.
 if (config["urls"] is null && int.TryParse(config["PORT"], out var port) && port is > 0 and <= 65535)
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
@@ -53,10 +51,6 @@ services.AddRateLimiter(options =>
         options.AddPolicy(name, context =>
         {
             var address = context.Connection.RemoteIpAddress?.ToString() ?? "local";
-            // Azure Container Apps appends the observed client IP at the right edge.
-            if (azureIngress && context.Request.Headers["X-Forwarded-For"].LastOrDefault() is { } chain &&
-                System.Net.IPAddress.TryParse(chain[(chain.LastIndexOf(',') + 1)..].Trim(), out var client))
-                address = client.ToString();
             var permits = config.GetValue($"RateLimits:{name}", limit);
             return permits == 0 ? RateLimitPartition.GetNoLimiter(address)
                 : RateLimitPartition.GetFixedWindowLimiter(address, _ => new FixedWindowRateLimiterOptions
