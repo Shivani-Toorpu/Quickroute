@@ -23,8 +23,8 @@ jobs:
     env:
       QUICKROUTE_TEST_DB: Host=localhost;Database=quickroute_test;Username=postgres;Password=test_only
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore QuickRoute.sln
