@@ -1,6 +1,20 @@
 # Hosting a QuickRoute demo
 
-## Azure Container Apps and Neon
+## Render and Neon
+
+The [live QuickRoute demo](https://quickroute-gj15.onrender.com/) runs as a Docker web service on Render. Neon stores the links and click counts in PostgreSQL. When Render puts the service to sleep, the in-memory cache and its counters reset. The first request can take about a minute.
+
+To deploy your own copy, connect the repository to a Render web service and select Docker with the repository root as the build context. Set these environment variables in Render.
+
+| Variable | Value |
+|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `Production` |
+| `NEON_DATABASE_URL` | The direct PostgreSQL URI from Neon with connection pooling disabled. Keep this secret. |
+| `QuickRoute__BaseUrl` | Your service's public HTTPS origin, without a path |
+
+Deploy the service. QuickRoute applies database migrations on startup. Check that `/health` returns HTTP 200, then create a link and verify that the generated URL uses your HTTPS host.
+
+## Alternative deployment on Azure Container Apps and Neon
 
 The GitHub workflow publishes a Linux image after tests pass on main. The [Azure template](../deploy/azure.json) creates a Consumption environment and a single public HTTPS web app. It uses 0.25 CPU, 0.5 GiB RAM, zero to one replicas and no persistent Azure log storage. It creates no paid container registry. These settings limit resource use but cannot enforce a spending cap. The first visit after idle time may take longer.
 

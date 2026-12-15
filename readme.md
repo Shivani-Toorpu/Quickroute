@@ -2,7 +2,11 @@
 
 [![Build and test](https://github.com/Shivani-Toorpu/Quickroute/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Shivani-Toorpu/Quickroute/actions/workflows/ci.yml)
 
+**[Try the live demo](https://quickroute-gj15.onrender.com/)** · Render may take about a minute to wake up after inactivity.
+
 A URL shortener with custom aliases, expiring links and seven-day click charts. The system dashboard shows how much database work an in-process cache saves. Built with .NET 10 Minimal APIs, EF Core, PostgreSQL 18 and vanilla JavaScript.
+
+To see the cache in action, shorten `https://example.com/`, open the short link twice, then check the analytics dashboard. Use public URLs only. Anyone with the short link can view its click counts.
 
 [Guided exercises](docs/learning.md) · [Benchmark results and methodology](benchmarks/results.md) · [Tests](tests/QuickRoute.Tests) · [Deployment](docs/deployment.md)
 
