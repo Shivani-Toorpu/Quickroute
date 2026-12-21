@@ -10,7 +10,7 @@ To see the cache in action, shorten `https://example.com/`, open the short link 
 
 [Guided exercises](docs/learning.md) · [Benchmark results and methodology](benchmarks/results.md) · [Tests](tests/QuickRoute.Tests) · [Deployment](docs/deployment.md)
 
-In a local k6 run with 50 virtual users and 10,000 seeded links, caching avoided 89.81% of destination reads on a popular-link workload. Cycling evenly across all links produced zero hits. See the benchmark report for timings and limitations.
+In local k6 tests with 50 virtual users and 10,000 seeded links, caching avoided 89.8% of destination reads and increased median throughput from 1,286 to 1,902 redirects/s on a popular-link workload. Cycling evenly across all links produced zero hits. See the [five-run comparison](benchmarks/results.md) for the methodology and limitations.
 
 ## Start with Docker Desktop
 
@@ -33,7 +33,7 @@ dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Da
 dotnet run --project QuickRoute.csproj --launch-profile http
 ```
 
-Development enables [Swagger UI](http://localhost:5111/swagger). In other environments supply `ConnectionStrings__DefaultConnection` and set `QuickRoute__BaseUrl` to your trusted public origin. The fallback uses the request host for local development.
+Development enables [Swagger UI](http://localhost:5111/swagger). In other environments supply `ConnectionStrings__DefaultConnection` or `NEON_DATABASE_URL` and set `QuickRoute__BaseUrl` to your trusted public origin. The fallback uses the request host for local development.
 
 EF migrations run at startup. The baseline adopts the former ShortUrls table and treats old timezone-free creation times as UTC. The next migration widens counters and IDs, preserves old codes as root paths and adds daily counts. Historic totals remain intact. The chart starts collecting data after migration. Do not roll the baseline back against real data.
 
@@ -53,13 +53,15 @@ EF migrations run at startup. The baseline adopts the former ShortUrls table and
 {"url":"https://example.org/article","customAlias":"my-article","expiresInHours":24}
 ```
 
-Both optional fields may be omitted. New aliases use 3–30 letters, numbers or hyphens and are stored lowercase. Expiration supports 1–720 hours. Duplicate aliases return 409, invalid inputs return 400. Every submission gets a new code. Existing POST /shorten and GET /stats clients can still use their original endpoints. Use the returned shortUrl for new links.
+Both optional fields may be omitted. New aliases use 3–30 letters, numbers or hyphens and are stored lowercase. Expiration supports 1–720 hours. Duplicate aliases return 409, invalid inputs return 400. Every submission gets a new code. Use the returned shortUrl for new links.
 
 ## Tests and limits
 
 ```powershell
 dotnet test QuickRoute.sln
 ```
+
+Five unit tests cover the Base62 boundary, cache hits, misses and expired destinations. Three API tests cover creation and redirection with click tracking, duplicate aliases and invalid URLs.
 
 Database tests skip unless QUICKROUTE_TEST_DB is set. They write rows to a disposable database named quickroute_test. The GitHub workflow provides PostgreSQL for each push. To run them locally with your own test instance:
 

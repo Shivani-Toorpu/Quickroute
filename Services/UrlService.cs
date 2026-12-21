@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using QuickRoute.Cache;
 using QuickRoute.Data;
@@ -27,9 +26,8 @@ public class UrlService(AppDbContext db, UrlCache cache, ILogger<UrlService> log
     private IQueryable<ShortUrl> Find(string key, bool alias) =>
         db.ShortUrls.Where(link => alias ? link.Alias == key : link.ShortCode == key);
 
-    public async Task<IResult> RedirectAsync(string key, bool alias, IHeaderDictionary? timing = null)
+    public async Task<IResult> RedirectAsync(string key, bool alias)
     {
-        var start = timing is null ? 0 : Stopwatch.GetTimestamp();
         var link = await cache.ResolveAsync(alias ? "/" + key : "/r/" + key, () =>
             Find(key, alias).Select(x => new Destination(x.Id, x.OriginalUrl, x.ExpiresAt)).SingleOrDefaultAsync());
         if (link is null) return Results.NotFound();
@@ -37,7 +35,6 @@ public class UrlService(AppDbContext db, UrlCache cache, ILogger<UrlService> log
 
         // One statement updates both counters or neither. statement_timestamp() is
         // stable across the statement, even for a request spanning UTC midnight.
-        var writeStart = timing is null ? 0 : Stopwatch.GetTimestamp();
         var changes = await db.Database.ExecuteSqlInterpolatedAsync($"""
             WITH visited AS (
                 UPDATE "ShortUrls"
@@ -51,12 +48,6 @@ public class UrlService(AppDbContext db, UrlCache cache, ILogger<UrlService> log
             ON CONFLICT ("LinkId", "Day") DO UPDATE SET "Clicks" = "DailyClicks"."Clicks" + 1
             """);
         if (changes == 0) return Results.StatusCode(410);
-        if (timing is not null)
-        {
-            var write = Stopwatch.GetElapsedTime(writeStart).TotalMilliseconds;
-            var lookup = Stopwatch.GetElapsedTime(start, writeStart).TotalMilliseconds;
-            timing["Server-Timing"] = FormattableString.Invariant($"lookup;dur={lookup:F3}, analytics;dur={write:F3}");
-        }
         cache.RecordRedirect();
         return Results.Redirect(link.Url);
     }

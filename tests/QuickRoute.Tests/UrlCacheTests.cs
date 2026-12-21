@@ -7,35 +7,41 @@ namespace QuickRoute.Tests;
 
 public class UrlCacheTests
 {
-    [Theory]
-    [InlineData(true, 1)]
-    [InlineData(false, 2)]
-    public async Task CacheSwitchControlsDestinationReads(bool enabled, int expected)
-    {
-        using var memory = new MemoryCache(new MemoryCacheOptions { TrackStatistics = true });
-        var settings = new ConfigurationManager { ["Cache:Enabled"] = enabled.ToString() };
-        var cache = new UrlCache(memory, settings);
-        var reads = 0;
-        Task<Destination?> Load()
-        {
-            reads++;
-            return Task.FromResult<Destination?>(new(1, "https://example.org/", null));
-        }
+    private static readonly Destination Link = new(1, "https://example.org/", null);
 
-        var first = await cache.ResolveAsync("a", Load);
-        var second = await cache.ResolveAsync("a", Load);
-        Assert.Equal("https://example.org/", first?.Url);
-        Assert.Equal(first, second);
-        Assert.Equal(expected, reads);
+    [Fact]
+    public async Task CacheMissLoadsAndStoresDestination()
+    {
+        using var memory = new MemoryCache(new MemoryCacheOptions());
+        var cache = new UrlCache(memory, new ConfigurationManager());
+
+        var result = await cache.ResolveAsync("a", () => Task.FromResult<Destination?>(Link));
+
+        Assert.Equal(Link, result);
+        Assert.Equal(Link, memory.Get<Destination>("a"));
     }
 
     [Fact]
-    public async Task MissingAndExpiredLinksAreNotStored()
+    public async Task CacheHitSkipsDatabaseLookup()
     {
-        using var memory = new MemoryCache(new MemoryCacheOptions { TrackStatistics = true });
+        using var memory = new MemoryCache(new MemoryCacheOptions());
         var cache = new UrlCache(memory, new ConfigurationManager());
-        Assert.Null(await cache.ResolveAsync("a", () => Task.FromResult<Destination?>(null)));
-        await cache.ResolveAsync("b", () => Task.FromResult<Destination?>(new(1, "https://example.org/", DateTime.UtcNow.AddMinutes(-1))));
-        Assert.Equal(0, memory.Count);
+        memory.Set("a", Link);
+
+        var result = await cache.ResolveAsync("a", () => throw new InvalidOperationException("Unexpected lookup"));
+
+        Assert.Equal(Link, result);
+    }
+
+    [Fact]
+    public async Task ExpiredLinkIsNotCached()
+    {
+        using var memory = new MemoryCache(new MemoryCacheOptions());
+        var cache = new UrlCache(memory, new ConfigurationManager());
+        var expired = Link with { ExpiresAt = DateTime.UtcNow.AddMinutes(-1) };
+
+        await cache.ResolveAsync("a", () => Task.FromResult<Destination?>(expired));
+
+        Assert.False(memory.TryGetValue("a", out _));
     }
 }

@@ -1,67 +1,68 @@
-# Redirect benchmark · 15 December 2026
+# Local redirect benchmarks
 
-On a popular-link workload at 50 virtual users, caching increased throughput by 42.4% and reduced p95 latency by 38.2%. On the cyclic workload no lookup hit the cache. The access pattern matters as much as the configured capacity.
+With 50 virtual users, caching increased median throughput by **47.9%** and lowered median p95 latency by **29.0%** on the popular-link workload. Across 15 runs, all 658,384 requests returned HTTP 302 with the expected Location header. k6 did not follow redirects.
 
-| Workload | Cache | VUs | Duration | Redirects | Requests/s | Mean ms | p95 ms | p99 ms | Destination reads | Hits |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Popular | Off | 50 | 30s | 51,267 | 1,709 | 26.13 | 58.74 | 142.83 | 51,267 | 0 |
-| Popular | On | 50 | 30s | 73,045 | 2,434 | 17.74 | 36.32 | 86.54 | 7,443 | 65,602 |
-| Uniform cycle | On | 50 | 30s | 45,601 | 1,520 | 29.47 | 60.90 | 131.35 | 45,601 | 0 |
-| Popular | On | 100 | 300s | 978,443 | 3,261 | 26.88 | 60.03 | 144.46 | 98,020 | 880,423 |
+## Five runs per scenario
 
-All checks passed. Each check verified HTTP 302 and the exact Location header. Redirects were not followed. In the second row 65,602 / 73,045 = 89.81% of destination queries were avoided. Every successful redirect still issued one database statement updating both aggregate counts. Reads here mean destination queries, not disk operations.
+| Workload | Cache | Median requests/s | Median p95 | Median destination reads avoided |
+|---|---|---:|---:|---:|
+| Popular | Off | 1,285.95 | 62.29 ms | 0% |
+| Popular | On | 1,902.45 | 44.23 ms | 89.80% |
+| Uniform cycle | On | 1,268.66 | 63.95 ms | 0% |
 
-A separate loopback check issued 100 concurrent POST requests with distinct destinations and the creation limit disabled. All 100 returned 201 with different codes. All 100 generated links returned 302 with their expected destinations.
+Each trial lasted 30 seconds with 10,000 seeded aliases. Popular traffic sent 90% of requests to 100 aliases and the remainder to the other 9,900. The uniform cycle visited all 10,000 before repeating. That exceeded the 1,000-entry cache and produced zero hits. Each redirect still updated click analytics in PostgreSQL.
 
-The 1,000 requests/s throughput goal was met. The 20 ms p95 target was missed. The latency numbers cover the entire workload including misses and analytics writes. These are individual runs on a shared development machine, not a production capacity estimate. The five-minute run overlapped other development work including a Docker build. Memory use was not measured.
+Throughput gain compares the two popular workloads using (cached rate / uncached rate − 1). Latency reduction uses (1 − cached p95 / uncached p95). Each input is the median of five unrounded k6 measurements. Destination reads avoided equal cache hits divided by redirects in each run.
 
-## Reproduce
+The [original single comparison](https://github.com/Shivani-Toorpu/Quickroute/blob/2a97fff/benchmarks/results.md) measured 2,434 cached requests/s, 36.32 ms p95 and 89.81% reads avoided. Both comparisons exceeded 1,000 requests/s and missed the 20 ms p95 goal. Run conditions vary, so the difference cannot be attributed to code changes alone. These measurements describe local performance with the redirect rate limit disabled.
 
-Windows, .NET 10 Release, PostgreSQL 18, k6 1.6.1, all on the same machine over loopback HTTP. The cache starts empty for each run. PostgreSQL remains running between runs. The script uses 10,000 synthetic root paths. Nine in ten requests cycle over 100 popular links. The remainder visit the other 9,900. The uniform case cycles over all 10,000 before reusing a path, exceeding the 1,000-entry cache.
+<details>
+<summary>All 15 trials in execution order</summary>
 
-1. Create a new empty disposable database. Run the seed **before** starting the app. This exercises the migration from the earlier serial-ID table. For example, with local PostgreSQL:
+| Round | Scenario | Redirects | Requests/s | p95 ms | Hits | Destination reads |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | Popular off | 38770 | 1290.78 | 62.73 | 0 | 38770 |
+| 1 | Popular on | 50154 | 1671.01 | 47.48 | 45031 | 5123 |
+| 1 | Uniform on | 35827 | 1193.85 | 67.85 | 0 | 35827 |
+| 2 | Popular on | 57102 | 1902.45 | 44.05 | 51285 | 5817 |
+| 2 | Popular off | 38787 | 1291.72 | 62.02 | 0 | 38787 |
+| 2 | Uniform on | 39928 | 1329.84 | 62.51 | 0 | 39928 |
+| 3 | Popular off | 37421 | 1246.35 | 62.29 | 0 | 37421 |
+| 3 | Popular on | 58037 | 1933.32 | 44.23 | 52119 | 5918 |
+| 3 | Uniform on | 41586 | 1385.64 | 63.95 | 0 | 41586 |
+| 4 | Popular on | 51585 | 1717.89 | 46.38 | 46317 | 5268 |
+| 4 | Popular off | 38615 | 1285.95 | 61.28 | 0 | 38615 |
+| 4 | Uniform on | 38082 | 1268.66 | 63.62 | 0 | 38082 |
+| 5 | Popular off | 37260 | 1240.85 | 63.04 | 0 | 37260 |
+| 5 | Popular on | 58526 | 1950.27 | 42.85 | 52567 | 5959 |
+| 5 | Uniform on | 36704 | 1222.10 | 67.46 | 0 | 36704 |
+
+</details>
+
+## Reproduce locally
+
+Use .NET 10 Release, PostgreSQL 18 and k6 1.6.1 on one Windows machine. Keep load tests on loopback. Use an empty disposable database and a dedicated PowerShell session. The seed creates the original table so startup migrations populate the alias paths used by k6.
 
 ```powershell
 createdb -U postgres quickroute_bench
 psql -U postgres -d quickroute_bench -v ON_ERROR_STOP=1 -f benchmarks/seed.sql
-```
-
-2. In a dedicated PowerShell window set the test connection, disable only the redirect budget and run the Release build. Change the password placeholder. Never disable public limits for benchmarking.
-
-```powershell
-$env:ConnectionStrings__DefaultConnection = 'Host=localhost;Database=quickroute_bench;Username=postgres;Password=YOUR_PASSWORD'
+dotnet build QuickRoute.csproj -c Release
+$env:ConnectionStrings__DefaultConnection = 'Host=127.0.0.1;Database=quickroute_bench;Username=postgres;Password=YOUR_PASSWORD'
 $env:Logging__LogLevel__Default = 'Warning'
 $env:RateLimits__Redirect = '0'
 $env:Cache__Enabled = 'false'
-dotnet run --project QuickRoute.csproj --no-launch-profile -c Release -- --urls http://127.0.0.1:55181
+dotnet bin/Release/net10.0/QuickRoute.dll --urls http://127.0.0.1:55181
 ```
 
-3. In a second PowerShell window run one scenario at a time. Between scenarios stop the app with Ctrl+C, set `$env:Cache__Enabled = 'true'` in the server window and repeat the dotnet command. Collect /api/cache/stats after each scenario, before restarting.
+In another PowerShell window, run one trial and collect its counters.
 
 ```powershell
 $env:BASE_URL = 'http://127.0.0.1:55181'
-k6 run benchmarks/redirects.js
+Invoke-WebRequest "$env:BASE_URL/health" -UseBasicParsing
+k6 run -e UNIFORM=0 benchmarks/redirects.js
 Invoke-RestMethod "$env:BASE_URL/api/cache/stats"
 ```
 
-Repeat the default command with caching enabled, then use the following commands for the remaining two scenarios, restarting the app before each.
+Stop the app with Ctrl+C after every trial. Keep PostgreSQL running. Set `$env:Cache__Enabled` to `'true'` or `'false'` and repeat the `dotnet bin/Release/...` command. Use `UNIFORM=1` for the uniform trial with caching enabled.
 
-```powershell
-k6 run -e UNIFORM=1 benchmarks/redirects.js
-k6 run -e VUS=100 -e DURATION=300s benchmarks/redirects.js
-```
-
-## Follow-up experiment — where did the time go?
-
-Four additional 30-second runs used the popular workload, 50 virtual users, caching enabled and a fresh application process for each run. In a dedicated PowerShell window set `$env:ASPNETCORE_ENVIRONMENT = 'Benchmark'` before starting the server with the same setup above. This adds a Server-Timing header for k6. Leave the environment unset for normal runs.
-
-| Run | Connection setting | Redirects | Lookup p95 | Analytics p95 | HTTP p95 |
-|---|---|---:|---:|---:|---:|
-| 1 | Default | 47,446 | 6.68 ms | 16.45 ms | 49.60 ms |
-| 2 | Prepared | 52,177 | 6.45 ms | 14.25 ms | 43.97 ms |
-| 3 | Prepared | 57,748 | 2.86 ms | 14.38 ms | 42.94 ms |
-| 4 | Default | 41,872 | 8.99 ms | 18.68 ms | 55.62 ms |
-
-For the prepared runs, append `;Max Auto Prepare=10;Auto Prepare Min Usages=3` to the original Npgsql connection string. The driver can prepare frequently repeated SQL statements and reuse them on each connection. Compose now uses this setting. Direct .NET runs still respect the supplied connection string.
-
-All 199,243 checks verified the redirect status and destination. Analytics took longer than lookup at p95 in all four runs. These individual percentiles cannot be added or subtracted to assign the rest of the HTTP time to one cause. Client timing includes work outside the measured service methods. The final default run overlapped a local build. Treat these as exploratory comparisons within this session. Neither prepared run reached the 20 ms target.
+Run five rounds. Start odd rounds with caching off and even rounds with caching on. Run the other popular-link trial next, then the uniform trial. Each app restart resets the cache and counters. Close the test shells afterwards to discard the local rate limit override.

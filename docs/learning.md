@@ -12,9 +12,9 @@ dotnet test QuickRoute.sln --filter FullyQualifiedName~UrlCacheTests
 
 xUnit discovers methods marked with `[Fact]`. Read the first test in three parts.
 
-1. **Arrange** creates an empty cache and a small function called `Load`. It returns a known URL and increments a counter each time it runs.
-2. **Act** requests the same code twice.
-3. **Assert** checks that both results match, the loader ran once with caching enabled and twice when disabled. A failed assertion makes the test fail.
+1. **Arrange** creates an empty cache and a known destination.
+2. **Act** asks for a code that is missing. The test supplies a function that returns the destination in place of a database query.
+3. **Assert** checks both the returned value and the value stored in memory.
 
 In [Base62Tests](../tests/QuickRoute.Tests/Base62Tests.cs), `[Theory]` uses the same test logic with several input rows. Each `[InlineData]` row counts as one test. The boundary between 61 and 62 matters because the alphabet runs out of single digits there.
 
@@ -22,7 +22,7 @@ In [Base62Tests](../tests/QuickRoute.Tests/Base62Tests.cs), `[Theory]` uses the 
 
 In [UrlCache](../Cache/UrlCache.cs), the first lookup misses. The cache calls the supplied loader and stores the destination. The second lookup returns it immediately. This is called cache-aside. The application decides when to read and populate the cache.
 
-The real loader in [UrlService](../Services/UrlService.cs) asks PostgreSQL for the destination. The test substitutes a function that counts calls. Two simultaneous requests for an uncached code may both miss before either has populated the cache.
+The real loader in [UrlService](../Services/UrlService.cs) asks PostgreSQL for the destination. The cache hit test supplies a function that throws if the cache unexpectedly calls it. Two simultaneous requests for an uncached code may both miss before either has populated the cache.
 
 In [Program.cs](../Program.cs), singleton means the cache is shared across requests in one running application. Scoped means each request gets its own URL service and database context. The name `links` selects a dedicated cache so framework entries do not affect its limit or statistics.
 
@@ -53,9 +53,9 @@ Follow the [test database instructions](../readme.md#tests-and-limits). Then sel
 dotnet test QuickRoute.sln --filter FullyQualifiedName~ApiTests
 ```
 
-`WebApplicationFactory` hosts the application inside the test process. Its HTTP client sends requests through routing, validation and the service into a real PostgreSQL database. Disabling automatic redirects lets the test inspect the 302 status and Location header. The click test then reads the stored count through a fresh database context.
+`WebApplicationFactory` hosts the application inside the test process. Its HTTP client sends requests through routing, validation and the service into a real PostgreSQL database. Disabling automatic redirects lets the test inspect the 302 status and Location header. The redirect test visits the link twice, then reads the click count through the analytics API.
 
-The creation test starts 40 requests before awaiting them together with `Task.WhenAll`. This checks for failures and duplicate codes. It does not measure how many requests per second the server can sustain.
+The duplicate alias test sends the same alias twice. The first request succeeds with HTTP 201. The second gets HTTP 409 because the database enforces uniqueness. A separate test checks that invalid URLs return HTTP 400.
 
 ## 5. Read the GitHub Actions workflow
 
@@ -67,13 +67,7 @@ The steps check out the code and install the SDK. Restore downloads packages, bu
 
 A fixed window gives each client IP a budget for one minute. The first request starts the window. When the budget is used, further requests get HTTP 429 until a new window opens. Unlike a sliding window, this can allow two bursts close to the boundary.
 
-Run the automated one-request experiment without changing your normal settings. Configure the disposable test database first.
-
-```powershell
-dotnet test QuickRoute.sln --filter FullyQualifiedName~OneRequestBudget
-```
-
-The test overrides the creation budget for its own application. The first creation gets 201. The second gets 429. The database never sees that second insert. Each named policy has a separate budget, so reading statistics still works.
+On a local server, set `RateLimits__Create` to 1 before startup. Try creating two links within a minute. The first returns 201 and the second returns 429. Reading statistics uses a separate budget. Remove the override and restart to restore the default.
 
 ## 7. Trace a seven-day chart
 

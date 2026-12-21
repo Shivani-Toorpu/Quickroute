@@ -10,6 +10,7 @@ using QuickRoute.Services;
 var builder = WebApplication.CreateBuilder(args);
 var services = builder.Services;
 var config = builder.Configuration;
+
 // Container hosts may assign a port at runtime. Keep explicit ASP.NET URLs authoritative.
 if (config["urls"] is null && int.TryParse(config["PORT"], out var port) && port is > 0 and <= 65535)
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
@@ -80,12 +81,8 @@ app.UseRateLimiter();
 app.MapGet("/health", async (AppDbContext db) => await db.Database.CanConnectAsync()
     ? Results.Ok() : Results.StatusCode(503));
 
-app.MapPost("/api/shorten", (UrlRequest request, UrlService svc, HttpRequest http) =>
-    Create(request, svc, http, false)).RequireRateLimiting("Create");
-app.MapPost("/shorten", (UrlRequest request, UrlService svc, HttpRequest http) =>
-    Create(request, svc, http, true)).RequireRateLimiting("Create").ExcludeFromDescription();
+app.MapPost("/api/shorten", Create).RequireRateLimiting("Create");
 app.MapGet("/api/cache/stats", (UrlCache cache) => cache.Stats()).RequireRateLimiting("Stats");
-app.MapGet("/stats", (UrlCache cache) => cache.Stats()).RequireRateLimiting("Stats").ExcludeFromDescription();
 app.MapGet("/api/links/{code}/stats", (string code, bool? alias, UrlService svc) =>
     svc.AnalyticsAsync(code, alias == true)).RequireRateLimiting("Stats");
 
@@ -99,10 +96,10 @@ Task<IResult> Redirect(string key, bool alias, HttpResponse response, UrlService
 {
     response.Headers.CacheControl = "no-store";
     if (key.Length > 30 || key.Contains('.')) return Task.FromResult(Results.NotFound());
-    return svc.RedirectAsync(key, alias, app.Environment.IsEnvironment("Benchmark") ? response.Headers : null);
+    return svc.RedirectAsync(key, alias);
 }
 
-async Task<IResult> Create(UrlRequest request, UrlService svc, HttpRequest http, bool legacy)
+async Task<IResult> Create(UrlRequest request, UrlService svc, HttpRequest http)
 {
     var origin = config["QuickRoute:BaseUrl"]?.TrimEnd('/') ?? $"{http.Scheme}://{http.Host}{http.PathBase}";
     if (request.Url is not { Length: > 0 and <= 4096 } || request.Url.Any(char.IsControl)
@@ -123,7 +120,7 @@ async Task<IResult> Create(UrlRequest request, UrlService svc, HttpRequest http,
         var link = await svc.CreateAsync(url.AbsoluteUri, alias, request.ExpiresInHours);
         var shortUrl = $"{origin}/{alias ?? "r/" + link.ShortCode}";
         var data = new { link.ShortCode, shortUrl, customAlias = alias, link.CreatedAt, link.ExpiresAt, link.HitCount };
-        return legacy ? Results.Ok(data) : Results.Created(shortUrl, data);
+        return Results.Created(shortUrl, data);
     }
     catch (DbUpdateException ex) when (ex.InnerException is PostgresException
         { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_ShortUrls_Alias" })

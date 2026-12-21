@@ -1,10 +1,6 @@
 import http from 'k6/http';
 import { check } from 'k6';
 import { scenario } from 'k6/execution';
-import { Trend } from 'k6/metrics';
-
-const lookup = new Trend('destination_lookup', true);
-const analytics = new Trend('analytics_write', true);
 
 const base = __ENV.BASE_URL || 'http://localhost:5111';
 export const options = {
@@ -22,14 +18,6 @@ export default function () {
     const response = http.get(base + '/bench' + n, {
         redirects: 0, tags: { name: 'redirect' }
     });
-    const timing = response.headers['Server-Timing'];
-    if (timing) {
-        const parts = timing.match(/lookup;dur=([\d.]+), analytics;dur=([\d.]+)/);
-        if (parts) {
-            lookup.add(Number(parts[1]));
-            analytics.add(Number(parts[2]));
-        }
-    }
     check(response, { 'correct redirect': r =>
         r.status === 302 && r.headers.Location === 'https://example.org/' + n });
 }

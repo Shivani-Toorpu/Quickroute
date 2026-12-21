@@ -26,9 +26,7 @@ public static class NeonConnection
             Password = Uri.UnescapeDataString(credentials[1]),
             SslMode = SslMode.VerifyFull,
             ChannelBinding = ChannelBinding.Require,
-            MaxPoolSize = 10,
-            MaxAutoPrepare = 10,
-            AutoPrepareMinUsages = 3
+            MaxPoolSize = 10
         }.ConnectionString;
     }
 }
